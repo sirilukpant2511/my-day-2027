@@ -57,7 +57,22 @@ textarea { display: block; resize: none; min-height: 84px; overflow: hidden; }
 .moods svg { width: 46px; height: 46px; display: block; margin: 0 auto 2px; transition: transform .2s; }
 .moods button[aria-pressed=true] { background: var(--field); color: var(--ink); font-weight: 600; box-shadow: 0 0 0 1.5px var(--ink) inset; }
 .moods button[aria-pressed=true] svg { transform: scale(1.1); }
-.mline { margin-top: 12px; }
+.post { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
+.post .row { margin-bottom: 8px; } #clock { font: 600 22px/1.2 var(--head); font-variant-numeric: tabular-nums; }
+.post input[type=time] { width: auto; min-height: 44px; background: var(--field); border: 1px solid var(--line); border-radius: 14px; padding: 6px 12px; }
+.post .btns { margin-top: 10px; } .post .btns > * { flex: 1; text-align: center; }
+.pick { position: relative; cursor: pointer; } .pick input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; } .pick:focus-within { outline: 2px solid var(--work); outline-offset: 2px; }
+.pre { display: flex; gap: 12px; align-items: center; margin-top: 10px; } .pre img { width: 96px; height: 96px; object-fit: cover; border-radius: 14px; }
+.tl { margin-top: 16px; display: grid; gap: 14px; }
+.mo { display: grid; grid-template-columns: 48px minmax(0,1fr) auto; gap: 8px; align-items: start; }
+.mo time { font: 600 15px/1.7 var(--head); font-variant-numeric: tabular-nums; }
+.mo p { overflow-wrap: anywhere; white-space: pre-line; }
+.mo .ic { margin-top: -9px; }
+textarea.mx { min-height: 0; border-color: transparent; background: none; padding: 0; border-radius: 6px; }
+.ph { display: block; padding: 0; margin-top: 6px; width: 100%; max-width: 340px; min-height: 80px; border-radius: 16px; overflow: hidden; background: var(--field); }
+.ph img { display: block; width: 100%; max-height: 320px; object-fit: cover; }
+#view { border: 0; padding: 0; background: none; max-width: 96vw; max-height: 94dvh; text-align: center; } #view::backdrop { background: rgba(20,28,45,.86); }
+#view img { display: block; max-width: 96vw; max-height: 82dvh; border-radius: 14px; margin-bottom: 12px; } #view .btn { background: #fff; }
 
 /* top 3 */
 .seg { display: inline-flex; background: var(--field); border: 1px solid var(--line); border-radius: 14px; padding: 3px; }

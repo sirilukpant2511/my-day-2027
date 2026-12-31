@@ -1,5 +1,5 @@
 'use strict';
-/* วันของฉัน 2027 — ข้อมูลทั้งหมดอยู่ใน localStorage ของเครื่องนี้ ไม่ถูกส่งออกไปไหน */
+/* วันของฉัน 2027 — บันทึกอยู่ใน localStorage และรูปอยู่ใน IndexedDB ของเครื่องนี้ ไม่ถูกส่งออกไปไหน */
 
 const KEY = 'my2027.v1';
 const AREAS = {
@@ -50,7 +50,7 @@ function save() {
 const peek = s => S.days[s] || {};
 const day = s => S.days[s] || (S.days[s] = {});
 const area = (d, k) => (d.a && d.a[k]) || {};
-const hasData = d => !!(d.mood || d.line || d.thanks || d.sleep || d.energy || d.stress || Object.values(d.a || {}).some(x => x.t || x.r)
+const hasData = d => !!(d.mood || (d.moments || []).length || d.thanks || d.sleep || d.energy || d.stress || Object.values(d.a || {}).some(x => x.t || x.r)
   || Object.keys(d.hab || {}).length || Object.keys(d.goal || {}).length || (d.top || []).some(t => t && t.t));
 const habitsOn = s => S.habits.filter(h => (h.since <= s && (!h.end || h.end > s)) || (peek(s).hab || {})[h.id]);
 const topOf = s => [0, 1, 2].map(i => (peek(s).top || [])[i] || { t: '', d: 0 });
@@ -63,6 +63,8 @@ function streak(id, s) {
 
 /* ---------- เป้าหมาย: ทุกครั้งที่กด "ทำแล้ว" นับเป็น 1 จากจำนวนครั้งทั้งหมดในช่วงเวลา ---------- */
 function migrate() {
+  // ช่อง "สรุปหนึ่งประโยค" เดิม กลายเป็นโพสต์ที่ไม่มีเวลา
+  Object.values(S.days).forEach(d => { if (d.line) (d.moments = d.moments || []).unshift({ id: uid(), at: '', x: d.line }); delete d.line; });
   S.goals = S.goals.filter(g => g.len || g.name.trim() || (g.steps || []).some(x => x.t.trim())); // ทิ้งการ์ดว่างจากเวอร์ชันแรก
   S.goals.forEach(g => {
     g.steps = g.steps || [];
@@ -89,6 +91,45 @@ function weekCount(g, s) { // จันทร์–อาทิตย์
 }
 const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
 
+/* ---------- รูป ---------- */
+const urls = new Map(); // id รูป -> object URL
+let dbp;
+const db = () => dbp || (dbp = new Promise((ok, no) => {
+  const r = indexedDB.open('my2027', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('photos');
+  r.onsuccess = () => ok(r.result); r.onerror = () => { dbp = null; no(r.error); };
+}));
+// เก็บเป็น ArrayBuffer เพราะ Safari บางรุ่นมีปัญหากับ Blob ใน IndexedDB
+const photos = (mode, fn) => db().then(d => new Promise((ok, no) => {
+  const t = d.transaction('photos', mode), r = fn(t.objectStore('photos'));
+  t.oncomplete = () => ok(r && r.result); t.onerror = t.onabort = () => no(t.error);
+}));
+const putPhoto = async (id, blob) => { const buf = await blob.arrayBuffer(); await photos('readwrite', o => o.put(buf, id)); };
+const getPhoto = async id => { const b = await photos('readonly', o => o.get(id)); return b && new Blob([b], { type: 'image/jpeg' }); };
+const photoIds = () => Object.values(S.days).flatMap(d => (d.moments || []).map(m => m.p).filter(Boolean));
+async function shrink(file) { // ย่อรูป และตัดข้อมูลตำแหน่งที่ฝังมาออก
+  const u = URL.createObjectURL(file);
+  try {
+    const im = new Image(); im.src = u; await im.decode();
+    const k = Math.min(1, 1280 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
+    c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
+    return await new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('encode')), 'image/jpeg', .8));
+  } finally { URL.revokeObjectURL(u); }
+}
+function hydrate() {
+  app.querySelectorAll('img[data-p]:not([src])').forEach(async im => {
+    const id = im.dataset.p;
+    try {
+      if (!urls.has(id)) { const b = await getPhoto(id); if (!b) throw 0; if (!urls.has(id)) urls.set(id, URL.createObjectURL(b)); }
+      im.src = urls.get(id);
+    } catch (e) { im.closest('button').outerHTML = '<p class="muted">เปิดรูปนี้ไม่ได้</p>'; }
+  });
+}
+const clock = () => new Date().toTimeString().slice(0, 5);
+const moments = s => [...(peek(s).moments || [])].sort((a, b) => a.at < b.at ? -1 : a.at > b.at ? 1 : 0);
+const photoTag = m => m.p ? `<button class="ph" data-act="view" data-v="${m.p}" aria-label="ดูรูปเต็ม"><img data-p="${m.p}" ${urls.has(m.p) ? `src="${urls.get(m.p)}"` : ''} alt="รูปเวลา ${m.at || 'ไม่ระบุ'}"></button>` : '';
+
 /* ---------- สรุป ---------- */
 function summarize(s) {
   const d = peek(s);
@@ -109,6 +150,7 @@ function summarize(s) {
   }
   const facts = [], hs = habitsOn(s), hd = hs.filter(h => (d.hab || {})[h.id]).length, tops = topOf(s).filter(t => t.t.trim());
   if (tops.length) facts.push(['สิ่งสำคัญ', `${tops.filter(t => t.d).length}/${tops.length}`]);
+  if ((d.moments || []).length) facts.push(['โพสต์', d.moments.length]);
   const gs = goalsOn(s);
   if (gs.length) facts.push(['เป้าหมาย', `${gs.filter(g => (d.goal || {})[g.id]).length}/${gs.length}`]);
   if (hs.length) facts.push(['นิสัย', `${hd}/${hs.length}`]);
@@ -125,11 +167,12 @@ function summarize(s) {
   else if (best && best[1] >= 3) next = `ทำ "${best[0].name}" ต่อเนื่องมา ${best[1]} วันแล้ว`;
   return { title, say: say.join(' · '), facts, next, areas: Object.keys(AREAS).filter(k => area(d, k).t || area(d, k).r) };
 }
-function summaryHTML(s) {
+function summaryHTML(s, full) {
   const r = summarize(s), d = peek(s);
   if (!r) return `<p class="muted">ยังไม่มีบันทึกของวันนี้ เลือกอารมณ์หรือเขียนสักบรรทัด แล้วสรุปจะขึ้นที่นี่</p>`;
-  return `<p class="big">${r.title}</p>${d.line ? `<p>“${esc(d.line)}”</p>` : ''}${r.say ? `<p class="muted">${r.say}</p>` : ''}
+  return `<p class="big">${r.title}</p>${r.say ? `<p class="muted">${r.say}</p>` : ''}
     ${r.areas.length ? `<ul>${r.areas.map(k => { const a = area(d, k); return `<li style="--c:${AREAS[k].c}"><span class="dot"></span><div><b>${AREAS[k].n}</b>${a.r ? ` <span class="muted">${RATE[a.r]}</span>` : ''}${a.t ? `<p>${esc(a.t)}</p>` : ''}</div></li>`; }).join('')}</ul>` : ''}
+    ${full && moments(s).length ? `<div class="tl">${moments(s).map(m => `<div class="mo"><time>${m.at || '–'}</time><div>${m.x ? `<p>${esc(m.x)}</p>` : ''}${photoTag(m)}</div></div>`).join('')}</div>` : ''}
     ${d.thanks ? `<p style="margin-top:12px"><span class="muted">ขอบคุณ</span> ${esc(d.thanks)}</p>` : ''}
     ${r.facts.length ? `<div class="facts">${r.facts.map(f => `<span>${f[0]} <b>${f[1]}</b></span>`).join('')}</div>` : ''}
     ${r.next ? `<p class="next">${esc(r.next)}</p>` : ''}`;
@@ -138,7 +181,7 @@ function plain(s) {
   const d = peek(s), r = summarize(s);
   if (!r) return '';
   return [`## ${fmt(s, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`,
-    d.mood && `อารมณ์: ${MOODS[d.mood]} (${d.mood}/5)`, d.line && `สรุปสั้น: ${d.line}`,
+    d.mood && `อารมณ์: ${MOODS[d.mood]} (${d.mood}/5)`, ...moments(s).map(m => `${m.at || 'ไม่ระบุเวลา'} ${m.x || ''}${m.p ? ' [มีรูป]' : ''}`),
     ...Object.keys(AREAS).map(k => { const a = area(d, k); return (a.t || a.r) && `${AREAS[k].n}${a.r ? ` (${a.r}/5)` : ''}: ${a.t || '-'}`; }),
     d.thanks && `สิ่งที่ขอบคุณ: ${d.thanks}`, r.facts.map(f => f.join(' ')).join(', ')].filter(Boolean).join('\n');
 }
@@ -208,7 +251,7 @@ function viewToday() {
   <div class="grid two">${installCard()}
   ${cur === t && needsCare() ? `<section class="card care wide"><h2>ช่วงนี้หนักหน่อยนะ</h2><p>หลายวันมานี้ใจดูไม่ค่อยสบาย ลองคุยกับคนที่ไว้ใจ หรือโทรสายด่วนสุขภาพจิต <a href="tel:1323">1323</a> ได้ฟรีตลอด 24 ชั่วโมง</p></section>` : ''}
   <section class="card"><h2>วันนี้ฟ้าในใจเป็นแบบไหน</h2><div class="moods">${[5, 4, 3, 2, 1].map(m => `<button data-act="mood" data-v="${m}" aria-pressed="${d.mood === m}">${moodIcon(m)}${MOODS[m]}</button>`).join('')}</div>
-    <input class="mline" type="text" maxlength="140" data-path="line" value="${esc(d.line)}" placeholder="สรุปวันนี้ในหนึ่งประโยค" aria-label="สรุปวันนี้ในหนึ่งประโยค"></section>
+${composer()}</section>
   <section class="card"><div class="row"><h2>${cur === t ? 'เป้าหมายของวันนี้' : 'เป้าหมายของวัน'}</h2><button class="link" data-nav="goals">ดูทั้งหมด</button></div>${goalRows()}</section>
   <section class="card wide"><div class="row"><h2>3 สิ่งสำคัญ</h2><div class="seg">${['วันนี้', 'พรุ่งนี้'].map((n, i) => `<button data-act="toptab" data-v="${i}" aria-pressed="${topTab === i}">${cur === t ? n : ['วันนั้น', 'วันถัดไป'][i]}</button>`).join('')}</div></div>
     ${tops.map((x, i) => `<div class="task ${x.d ? 'done' : ''}" style="${tint([0, 4, 3][i])}"><button class="check" data-act="top" data-v="${i}" aria-pressed="${!!x.d}" aria-label="ทำข้อ ${i + 1} เสร็จแล้ว">${x.d ? '✓' : i + 1}</button><input type="text" data-top="${i}" value="${esc(x.t)}" placeholder="${['เรื่องที่ต้องเสร็จให้ได้', 'เรื่องถัดมา', 'ถ้ามีแรงเหลือ'][i]}" aria-label="สิ่งสำคัญข้อ ${i + 1}"></div>`).join('')}
@@ -222,6 +265,15 @@ function viewToday() {
       <input type="text" data-path="thanks" value="${esc(d.thanks)}" placeholder="วันนี้อยากขอบคุณอะไร" aria-label="สิ่งที่อยากขอบคุณ">` : ''}</div>`).join('')}</div></section>
   <section class="card sum wide"><h2>สรุปของวัน</h2><div id="sum">${summaryHTML(cur)}</div>
     <div class="btns"><button class="btn" data-act="copy-day">คัดลอกไปคุยกับ Claude</button></div></section></div>`;
+}
+const draft = { blob: null, url: '', at: '' };
+function composer() {
+  const t = now(), list = moments(cur).reverse();
+  return `${cur > t ? '' : `<div class="post"><div class="row"><h2>${cur === t ? 'ตอนนี้คิดอะไรอยู่' : 'เพิ่มเรื่องของวันนั้น'}</h2>${cur === t ? `<b id="clock">${clock()}</b>` : `<input type="time" data-dat value="${draft.at}" aria-label="เวลา">`}</div>
+    <textarea data-draft placeholder="คิดอะไร หรือกำลังทำอะไรอยู่" aria-label="คิดอะไรอยู่">${esc(S.draft)}</textarea>
+    ${draft.url ? `<div class="pre"><img src="${draft.url}" alt="รูปที่เลือก"><button class="btn soft" data-act="nophoto">เอารูปออก</button></div>` : ''}
+    <div class="btns"><label class="btn soft pick">${draft.url ? 'เปลี่ยนรูป' : 'ใส่รูป'}<input type="file" id="photo" accept="image/*"></label><button class="btn" data-act="post">บันทึก</button></div></div>`}
+    ${list.length ? `<div class="tl">${list.map(m => `<div class="mo"><time>${m.at || '–'}</time><div>${m.x || !m.p ? `<textarea class="mx" rows="1" data-mx="${m.id}" aria-label="แก้ไขข้อความ">${esc(m.x)}</textarea>` : ''}${photoTag(m)}</div><button class="ic" data-act="mdel" data-v="${m.id}" aria-label="ลบโพสต์ ${m.at}">×</button></div>`).join('')}</div>` : ''}`;
 }
 const gTint = g => tint([0, 1, 4, 2, 3, 5, 6, 7][S.goals.indexOf(g) % 8]);
 function goalRows() {
@@ -241,7 +293,7 @@ function viewCal() {
     const s = `${month}-${pad(i + 1)}`, d = peek(s);
     return `<button data-act="pick" data-v="${s}" class="${s === now() ? 'today' : ''}" aria-pressed="${s === pick}" aria-label="${fmt(s)}${d.mood ? ' ' + MOODS[d.mood] : ''}">${i + 1}${d.mood ? moodIcon(d.mood) : hasData(d) ? '<em></em>' : ''}</button>`;
   }).join('')}</div></section>
-  <section class="card sum"><div class="row"><h2>${fmt(pick)}</h2><button class="link" data-act="open">เปิดบันทึก</button></div>${summaryHTML(pick)}</section></div>`;
+  <section class="card sum"><div class="row"><h2>${fmt(pick)}</h2><button class="link" data-act="open">เปิดบันทึก</button></div>${summaryHTML(pick, true)}</section></div>`;
 }
 const rangeDates = () => Array.from({ length: range }, (_, i) => add(now(), i - range + 1));
 function moodChart(ds) {
@@ -328,10 +380,10 @@ function viewSet() {
   const n = Object.values(S.days).filter(hasData).length;
   return `<header class="top"><div><h1>ตั้งค่า</h1></div></header><div class="grid two">
   <section class="card"><h2>ชื่อที่อยากให้เรียก</h2><input type="text" data-name value="${esc(S.name)}" placeholder="ชื่อเล่น" aria-label="ชื่อเล่น"></section>
-  <section class="card"><h2>สำรองข้อมูล</h2><p>บันทึกทั้งหมดอยู่ในเครื่องนี้เครื่องเดียว ถ้าลบแอปหรือเปลี่ยนมือถือ ข้อมูลจะหายไป แนะนำให้เก็บไฟล์สำรองทุกเดือน</p>
-    <p class="muted" style="margin-top:8px">บันทึกแล้ว ${n} วัน · สำรองล่าสุด ${S.lastBackup ? short(S.lastBackup) : 'ยังไม่เคย'}</p>
+  <section class="card"><h2>สำรองข้อมูล</h2><p>บันทึกทั้งหมดอยู่ในเครื่องนี้เครื่องเดียว ถ้าลบแอปหรือเปลี่ยนมือถือ ข้อมูลจะหายไป แนะนำให้เก็บไฟล์สำรองทุกเดือน ไฟล์นี้มีรูปรวมอยู่ด้วย</p>
+    <p class="muted" style="margin-top:8px">บันทึกแล้ว ${n} วัน · รูป ${photoIds().length} รูป · สำรองล่าสุด ${S.lastBackup ? short(S.lastBackup) : 'ยังไม่เคย'}</p>
     <div class="btns"><button class="btn" data-act="export">เก็บไฟล์สำรอง</button><button class="btn soft" data-act="import">กู้คืนจากไฟล์</button></div><input type="file" id="file" accept=".json,application/json" hidden></section>
-  <section class="card"><h2>ความเป็นส่วนตัว</h2><p>แอปนี้ไม่มีบัญชีและไม่ส่งบันทึกออกจากเครื่อง เว้นแต่คุณกดคัดลอกไปวางเอง หรือส่งไฟล์สำรองออกไปเอง</p></section></div>`;
+  <section class="card"><h2>ความเป็นส่วนตัว</h2><p>แอปนี้ไม่มีบัญชีและไม่ส่งบันทึกหรือรูปออกจากเครื่อง เว้นแต่คุณกดคัดลอกไปวางเอง หรือส่งไฟล์สำรองออกไปเอง</p></section></div>`;
 }
 
 function render(keep) {
@@ -339,11 +391,11 @@ function render(keep) {
   document.getElementById('nav').innerHTML = '<div class="brand">วันของฉัน<br>2027</div>' + NAV.map(n => `<button data-nav="${n[0]}" ${view === n[0] ? 'aria-current="page"' : ''}>${n[2]}<span>${n[1]}</span></button>`).join('');
   document.body.dataset.mood = peek(view === 'cal' ? pick : view === 'today' ? cur : now()).mood || 0;
   app.innerHTML = { today: viewToday, cal: viewCal, stats: viewStats, goals: viewGoals, set: viewSet }[view]();
-  app.querySelectorAll('textarea').forEach(grow);
+  app.querySelectorAll('textarea').forEach(grow); hydrate();
   scrollTo(0, keep ? y : 0);
   if (sel) $(sel)?.focus({ preventScroll: true });
 }
-const grow = t => { t.style.height = 'auto'; t.style.height = Math.max(84, t.scrollHeight + 2) + 'px'; };
+const grow = t => { t.style.height = 'auto'; t.style.height = Math.max(t.className === 'mx' ? 0 : 84, t.scrollHeight + 2) + 'px'; };
 let tt;
 function toast(m) { const e = document.getElementById('toast'); e.textContent = m; e.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => e.classList.remove('on'), 2800); }
 function setPath(o, path, v) { const p = path.split('.'), k = p.pop(); p.forEach(x => o = o[x] || (o[x] = {})); if (v === '' || v == null) delete o[k]; else o[k] = v; }
@@ -362,6 +414,15 @@ const ACT = {
   edit: () => { if (editing) S.habits = S.habits.filter(h => h.name.trim()); editing = !editing; },
   hadd: () => { S.habits.push({ id: uid(), icon: '✨', name: '', since: cur < now() ? cur : now() }); },
   hdel: v => { const h = S.habits.find(x => x.id === v); if (Object.values(S.days).some(d => (d.hab || {})[v])) h.end = now(); else S.habits = S.habits.filter(x => x !== h); },
+  nophoto: () => { URL.revokeObjectURL(draft.url); draft.blob = null; draft.url = ''; },
+  mdel: v => {
+    const d = day(cur), m = d.moments.find(x => x.id === v);
+    if (!confirm('ลบโพสต์นี้ไหม กู้คืนไม่ได้')) return;
+    d.moments = d.moments.filter(x => x !== m);
+    if (m.p) photos('readwrite', o => o.delete(m.p)).catch(() => {});
+  },
+  view: v => { const w = document.getElementById('view'); w.firstElementChild.src = urls.get(v) || ''; w.showModal(); },
+  post: () => post(),
   'goto-today': () => { cur = now(); },
   'copy-day': () => copyForClaude([cur]), 'copy-range': () => copyForClaude(rangeDates()),
   month: v => { const d = toD(month + '-01'); d.setMonth(d.getMonth() + +v); month = iso(d).slice(0, 7); },
@@ -389,7 +450,7 @@ document.addEventListener('click', e => {
     if (a === 'day') { cur = add(cur, +b.dataset.v); topTab = 0; return render(); }
     if (a === 'open') { cur = pick; view = 'today'; topTab = 0; return render(); }
     ACT[a](b.dataset.v, b.dataset);
-    if (['copy-day', 'copy-range', 'import', 'export'].includes(a)) return;
+    if (['copy-day', 'copy-range', 'import', 'export', 'post', 'view'].includes(a)) return;
     save(); render(true);
     const q = { gadd: '.goal:last-of-type .name', sadd: `[data-gs="${b.dataset.g}"][data-v="${goal(b.dataset.g)?.steps.length - 1}"]`, hadd: '.hedit:last-of-type input:nth-child(2)' }[a];
     if (q) $(q)?.focus();
@@ -398,10 +459,35 @@ document.addEventListener('click', e => {
   const c = e.target.closest('[data-y]');
   if (c) $('#yread').textContent = `${fmt(c.dataset.y)} · ${MOODS[peek(c.dataset.y).mood] || 'ไม่มีบันทึก'}`;
 });
+let posting = false;
+async function post() {
+  const x = (S.draft || '').trim(), blob = draft.blob, s = cur;
+  if (posting) return;
+  if (!x && !blob) return toast('เขียนอะไรสักนิด หรือใส่รูปก่อนนะ');
+  posting = true;
+  try {
+    const m = { id: uid(), at: s === now() ? clock() : draft.at, x };
+    if (blob) { m.p = uid(); await putPhoto(m.p, blob); urls.set(m.p, URL.createObjectURL(blob)); }
+    const d = day(s); (d.moments = d.moments || []).push(m);
+    S.draft = ''; draft.at = ''; ACT.nophoto(); save(); render(true); toast('บันทึกแล้ว');
+  } catch (e) { toast('เก็บรูปไม่สำเร็จ พื้นที่ในเครื่องอาจเต็ม'); }
+  posting = false;
+}
+async function pickPhoto(f) {
+  if (!f) return;
+  try { const b = await shrink(f); if (draft.url) URL.revokeObjectURL(draft.url); draft.blob = b; draft.url = URL.createObjectURL(b); render(true); }
+  catch (e) { toast('เปิดรูปนี้ไม่ได้ ลองรูปอื่นนะ'); }
+}
+setInterval(() => { const c = $('#clock'); if (c) c.textContent = clock(); }, 5000);
+document.body.insertAdjacentHTML('beforeend', '<dialog id="view" aria-label="รูปเต็ม"><img alt="รูปเต็ม"><button class="btn soft">ปิด</button></dialog>');
+document.getElementById('view').addEventListener('click', e => e.currentTarget.close());
 let timer;
 document.addEventListener('input', e => {
   const t = e.target, d = t.dataset;
-  if (d.path) setPath(day(cur), d.path, t.value);
+  if ('draft' in d) S.draft = t.value;
+  else if ('dat' in d) draft.at = t.value;
+  else if (d.mx) day(cur).moments.find(m => m.id === d.mx).x = t.value;
+  else if (d.path) setPath(day(cur), d.path, t.value);
   else if (d.top != null) { const s = add(cur, topTab), l = topOf(s).map(x => ({ ...x })); l[d.top].t = t.value; if (!t.value) l[d.top].d = 0; day(s).top = l; }
   else if (d.hn) S.habits.find(h => h.id === d.hn).name = t.value;
   else if (d.hi) S.habits.find(h => h.id === d.hi).icon = t.value;
@@ -415,7 +501,7 @@ document.addEventListener('input', e => {
   clearTimeout(timer);
   timer = setTimeout(() => { save(); if ($('#sum')) $('#sum').innerHTML = summaryHTML(cur); }, 250);
 });
-document.addEventListener('change', e => { if (e.target.id === 'file') importData(e.target.files[0]); });
+document.addEventListener('change', e => { if (e.target.id === 'file') importData(e.target.files[0]); if (e.target.id === 'photo') pickPhoto(e.target.files[0]); });
 function readMood(e) {
   const svg = e.target.closest?.('#mood'); if (!svg) return;
   const r = svg.getBoundingClientRect(), ds = rangeDates(), px = (e.clientX - r.left) / r.width * 600;
@@ -426,23 +512,40 @@ function readMood(e) {
 document.addEventListener('pointermove', readMood); document.addEventListener('pointerdown', readMood);
 
 /* ---------- สำรอง / กู้คืน ---------- */
+const dataURL = b => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(b); });
+let ready = null; // ไฟล์ที่เตรียมเสร็จแล้ว เผื่อ iOS ให้กดอีกครั้งก่อนเปิดหน้าแชร์
 async function exportData() {
-  const file = new File([JSON.stringify({ ...S, lastBackup: now() }, null, 1)], `วันของฉัน-${now()}.json`, { type: 'application/json' });
+  if (!ready || Date.now() - ready.t > 6e4) {
+    toast('กำลังเตรียมไฟล์');
+    const ph = {}; let lost = 0;
+    try { for (const id of photoIds()) { const b = await getPhoto(id); if (b) ph[id] = await dataURL(b); else lost++; } }
+    catch (e) { return toast('อ่านรูปไม่สำเร็จ ลองใหม่อีกครั้ง'); }
+    ready = { t: Date.now(), lost, file: new File([JSON.stringify({ ...S, lastBackup: now(), photos: ph })], `วันของฉัน-${now()}.json`, { type: 'application/json' }) };
+  }
+  const { file, lost } = ready;
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file] }); }
-    catch (e) { if (e.name !== 'AbortError') toast('ส่งไฟล์สำรองไม่สำเร็จ'); return; }
+    catch (e) { if (e.name === 'NotAllowedError') toast('ไฟล์พร้อมแล้ว กด “เก็บไฟล์สำรอง” อีกครั้ง'); else if (e.name !== 'AbortError') toast('ส่งไฟล์สำรองไม่สำเร็จ'); return; }
   } else {
     const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
-  S.lastBackup = now(); save(); render(true); toast('สร้างไฟล์สำรองแล้ว');
+  ready = null; S.lastBackup = now(); save(); render(true); toast(lost ? `สร้างไฟล์สำรองแล้ว แต่มี ${lost} รูปที่อ่านไม่ได้` : 'สร้างไฟล์สำรองแล้ว');
 }
 async function importData(f) {
   if (!f) return;
   let d; try { d = JSON.parse(await f.text()); } catch (e) { /* ตรวจด้านล่าง */ }
   if (!valid(d)) return toast('ไฟล์นี้ไม่ใช่ไฟล์สำรองของแอป');
-  if (!confirm(`กู้คืนบันทึก ${Object.values(d.days).filter(hasData).length} วันจากไฟล์นี้ และแทนที่ข้อมูลในเครื่องตอนนี้ทั้งหมดไหม`)) return;
-  S = d; migrate(); save(); render(); toast('กู้คืนเรียบร้อย');
+  const ph = Object.entries(d.photos || {}).filter(([, v]) => /^data:image\/jpeg;base64,/.test(v));
+  if (!confirm(`กู้คืนบันทึก ${Object.values(d.days).filter(hasData).length} วัน${ph.length ? ` และรูป ${ph.length} รูป` : ''} จากไฟล์นี้ และแทนที่ข้อมูลในเครื่องตอนนี้ทั้งหมดไหม`)) return;
+  try { for (const [id, v] of ph) await putPhoto(id, await (await fetch(v)).blob()); }
+  catch (e) { return toast('กู้คืนรูปไม่สำเร็จ พื้นที่อาจเต็ม ข้อมูลเดิมยังอยู่'); }
+  delete d.photos;
+  const old = photoIds();
+  S = d; migrate(); save();
+  const keep = new Set(photoIds());
+  old.filter(id => !keep.has(id)).forEach(id => photos('readwrite', o => o.delete(id)).catch(() => {}));
+  render(); toast('กู้คืนเรียบร้อย');
 }
 
 /* ---------- เริ่ม ---------- */
