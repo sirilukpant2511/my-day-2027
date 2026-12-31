@@ -1,5 +1,6 @@
-// เปิดจากแคชก่อนเพื่อให้ใช้ออฟไลน์ได้ แล้วอัปเดตเบื้องหลัง (เห็นเวอร์ชันใหม่ในการเปิดครั้งถัดไป)
-const CACHE = 'my2027-v4';
+// เปิดจากแคชก่อนเพื่อให้ใช้ออฟไลน์ได้ แล้วอัปเดตเบื้องหลัง
+// ทุกครั้งที่แก้แอป ให้เพิ่มเลขเวอร์ชันนี้และ VERSION ใน app.js
+const CACHE = 'my2027-v5';
 const SHELL = ['./', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-180.png'];
 self.addEventListener('install', e => e.waitUntil(
   caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())));

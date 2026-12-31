@@ -2,6 +2,7 @@
 /* วันของฉัน 2027 — บันทึกอยู่ใน localStorage และรูปอยู่ใน IndexedDB ของเครื่องนี้ ไม่ถูกส่งออกไปไหน */
 
 const KEY = 'my2027.v1';
+const VERSION = 5; // ให้ตรงกับเลขใน sw.js
 const AREAS = {
   work: { n: 'งาน', c: 'var(--work)', q: ['วันนี้งานอะไรคืบหน้าบ้าง', 'งานชิ้นไหนที่ภูมิใจ หรือติดขัดตรงไหน', 'ถ้าทำวันนี้ใหม่ได้ จะทำงานต่างไปยังไง'] },
   self: { n: 'เรื่องส่วนตัว', c: 'var(--self)', q: ['วันนี้ใช้เวลากับใคร หรือทำอะไรให้ตัวเองบ้าง', 'มีช่วงเวลาไหนของวันนี้ที่อยากจำไว้', 'ครอบครัว เพื่อน บ้าน เงิน มีอะไรอยากจดไหม'] },
@@ -383,7 +384,7 @@ function viewSet() {
   <section class="card"><h2>สำรองข้อมูล</h2><p>บันทึกทั้งหมดอยู่ในเครื่องนี้เครื่องเดียว ถ้าลบแอปหรือเปลี่ยนมือถือ ข้อมูลจะหายไป แนะนำให้เก็บไฟล์สำรองทุกเดือน ไฟล์นี้มีรูปรวมอยู่ด้วย</p>
     <p class="muted" style="margin-top:8px">บันทึกแล้ว ${n} วัน · รูป ${photoIds().length} รูป · สำรองล่าสุด ${S.lastBackup ? short(S.lastBackup) : 'ยังไม่เคย'}</p>
     <div class="btns"><button class="btn" data-act="export">เก็บไฟล์สำรอง</button><button class="btn soft" data-act="import">กู้คืนจากไฟล์</button></div><input type="file" id="file" accept=".json,application/json" hidden></section>
-  <section class="card"><h2>ความเป็นส่วนตัว</h2><p>แอปนี้ไม่มีบัญชีและไม่ส่งบันทึกหรือรูปออกจากเครื่อง เว้นแต่คุณกดคัดลอกไปวางเอง หรือส่งไฟล์สำรองออกไปเอง</p></section></div>`;
+  <section class="card"><h2>ความเป็นส่วนตัว</h2><p>แอปนี้ไม่มีบัญชีและไม่ส่งบันทึกหรือรูปออกจากเครื่อง เว้นแต่คุณกดคัดลอกไปวางเอง หรือส่งไฟล์สำรองออกไปเอง</p><p class="muted" style="margin-top:10px">เวอร์ชัน ${VERSION}</p></section></div>`;
 }
 
 function render(keep) {
@@ -558,5 +559,19 @@ addEventListener('storage', e => { if (e.key === KEY && e.newValue) { S = JSON.p
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; if (view === 'today') render(true); });
 migrate();
 navigator.storage?.persist?.();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator) {
+  const sw = navigator.serviceWorker, had = !!sw.controller;
+  let stale = false;
+  // มีเวอร์ชันใหม่: โหลดใหม่เองทันที แต่ถ้ากำลังพิมพ์หรือเลือกรูปค้างอยู่ รอจนพับแอปก่อน
+  const swap = () => {
+    if (!stale || draft.blob || posting) return;
+    if (!document.hidden && /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName)) return;
+    stale = false; save(); location.reload();
+  };
+  sw.addEventListener('controllerchange', () => { if (had) { stale = true; swap(); } });
+  sw.register('sw.js').then(r => document.addEventListener('visibilitychange', () => {
+    swap();
+    if (!document.hidden) r.update().catch(() => {});
+  }), () => {});
+}
 render();
